@@ -1,0 +1,1442 @@
+// =========================================================================
+// Pure Judecca Web Lexer & Parsers: TS / JS / HTML / CSS (src/parser_web.jud)
+// =========================================================================
+
+:is_id0<c:word> -> word {
+    c 97 >= c 122 <= :and c 65 >= c 90 <= :and :or c 95 = :or c 36 = :or;
+};
+
+:is_idc<c:word> -> word {
+    c :is_id0 c 48 >= c 57 <= :and :or;
+};
+
+:tpush<st:word kind:word val:word> -> void {
+    [tb::st 16 :r64];
+    [cnt::st 24 :r64];
+    tb cnt 16 * kind :w64;
+    tb cnt 16 * 8 + val :w64;
+    st 24 cnt 1 + :w64;
+};
+
+:tpeek<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * :r64;
+};
+
+:tpeek1<st:word> -> word {
+    [p::st 32 :r64 1 +];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * :r64;
+};
+
+:tval<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * 8 + :r64;
+};
+
+:tbump<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    [k::st 16 :r64 p 16 * :r64];
+    st 32 p 1 + :w64;
+    k;
+};
+
+:tkw<st:word cstr:word> -> word {
+    st :tpeek 1 != ?{ 0 :return; }:{ 0 :drop; };
+    st st :tval cstr :seqc;
+};
+
+// =========================================================================
+// Part 1: CSS Color & Stylesheet Parser (used by .css and HTML <style>/<link>)
+// =========================================================================
+
+:css_hex_dig<c:word> -> word {
+    c 48 >= c 57 <= :and ?{ c 48 - :return; }:{ 0 :drop; };
+    c 97 >= c 102 <= :and ?{ c 87 - :return; }:{ 0 :drop; };
+    c 65 >= c 70 <= :and ?{ c 55 - :return; }:{ 0 :drop; };
+    0;
+};
+
+:css_parse_color<st:word sp:word> -> word {
+    // Parses #RRGGBB, #RGB, var(--x), or named color -> 24-bit RGB (or 0x100000000 if invalid)
+    [sb::st 88 :r64];
+    [off::sp 32 >>];
+    [len::sp 0xffffffff &];
+    len 0 = ?{ 0x100000000 :return; }:{ 0 :drop; };
+    // Trim leading spaces
+    32 #{ len 0 = ?{ :break; }:{ 0 :drop; }; sb off :bget 32 = sb off :bget 9 = :or ?{ off 1 + -> off; len 1 - -> len; }:{ :break; }; };
+    // Trim trailing spaces
+    32 #{ len 0 = ?{ :break; }:{ 0 :drop; }; sb off len + 1 - :bget 32 = sb off len + 1 - :bget 9 = :or ?{ len 1 - -> len; }:{ :break; }; };
+    len 0 = ?{ 0x100000000 :return; }:{ 0 :drop; };
+
+    // var(--name)
+    len 6 > sb off :bget 118 = :and sb off 1 + :bget 97 = :and sb off 2 + :bget 114 = :and sb off 3 + :bget 40 = :and ?{
+        [vs::off 4 +];
+        [ve::vs];
+        128 #{
+            ve off len + >= ?{ :break; }:{ 0 :drop; };
+            [ch::sb ve :bget];
+            ch 41 = ch 44 = :or ?{ :break; }:{ 0 :drop; };
+            ve 1 + -> ve;
+        };
+        [vnm::st sb vs ve vs - :sp_buf];
+        [vi::st 8 vnm :sfind];
+        vi 0 != ?{ st st vi 2 :sget :css_parse_color :return; }:{ 0x100000000 :return; };
+    }:{ 0 :drop; };
+
+    // #RRGGBB or #RGB (scan anywhere inside value for border shorthands like "2px solid #1e293b")
+    [i::0];
+    len #{
+        sb off i + :bget 35 = ?{
+            [rem::len i - 1 -];
+            rem 6 >= ?{
+                [r::sb off i + 1 + :bget :css_hex_dig 4 << sb off i + 2 + :bget :css_hex_dig |];
+                [g::sb off i + 3 + :bget :css_hex_dig 4 << sb off i + 4 + :bget :css_hex_dig |];
+                [b::sb off i + 5 + :bget :css_hex_dig 4 << sb off i + 6 + :bget :css_hex_dig |];
+                r 16 << g 8 << | b | :return;
+            }:{
+                rem 3 >= ?{
+                    [r::sb off i + 1 + :bget :css_hex_dig 17 *];
+                    [g::sb off i + 2 + :bget :css_hex_dig 17 *];
+                    [b::sb off i + 3 + :bget :css_hex_dig 17 *];
+                    r 16 << g 8 << | b | :return;
+                }:{ 0 :drop; };
+            };
+        }:{ 0 :drop; };
+        // Also check var(--...) inside border shorthand "2px solid var(--accent-crimson)"
+        i 4 + len < sb off i + :bget 118 = :and sb off i + 1 + :bget 97 = :and sb off i + 2 + :bget 114 = :and sb off i + 3 + :bget 40 = :and ?{
+            [sub::st sb off i + len i - :sp_buf];
+            st sub :css_parse_color :return;
+        }:{ 0 :drop; };
+        i 1 + -> i;
+    };
+
+    [tr::st sb off len :sp_buf];
+    st tr "white" :seqc ?{ 0xffffff :return; }:{ 0 :drop; };
+    st tr "black" :seqc ?{ 0x000000 :return; }:{ 0 :drop; };
+    st tr "red" :seqc ?{ 0xef4444 :return; }:{ 0 :drop; };
+    st tr "green" :seqc ?{ 0x10b981 :return; }:{ 0 :drop; };
+    st tr "blue" :seqc ?{ 0x3b82f6 :return; }:{ 0 :drop; };
+    st tr "cyan" :seqc ?{ 0x38bdf8 :return; }:{ 0 :drop; };
+    0x100000000;
+};
+
+:css_parse_buf<st:word buf:word len:word> -> void {
+    [i::0];
+    10000 #{
+        i len >= ?{ :break; }:{ 0 :drop; };
+        [c::buf i :bget];
+        // Skip whitespace & /* comments */
+        c 32 <= ?{ i 1 + -> i; :continue; }:{ 0 :drop; };
+        c 47 = i 1 + len < :and ?{
+            buf i 1 + :bget 42 = ?{
+                i 2 + -> i;
+                100000 #{
+                    i len >= ?{ :break; }:{ 0 :drop; };
+                    buf i :bget 42 = i 1 + len < :and ?{ buf i 1 + :bget 47 = ?{ i 2 + -> i; :break; }:{ 0 :drop; }; }:{ 0 :drop; };
+                    i 1 + -> i;
+                };
+                :continue;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+
+        // Read selector up to '{'
+        [sel0::i];
+        1024 #{
+            i len >= ?{ :break; }:{ 0 :drop; };
+            buf i :bget 123 = ?{ :break; }:{ 0 :drop; };
+            i 1 + -> i;
+        };
+        i len >= ?{ :break; }:{ 0 :drop; };
+        [sel_end::i];
+        1024 #{ sel_end sel0 > buf sel_end 1 - :bget 32 <= :and ?{ sel_end 1 - -> sel_end; }:{ :break; }; };
+        [sel_sp::st buf sel0 sel_end sel0 - :sp_buf];
+        i 1 + -> i; // skip '{'
+
+        [is_root::st sel_sp ":root" :seqc];
+        [bg::0]; [fg::0]; [bd::0]; [ht::0]; [pd::0]; [fl::0];
+
+        // Parse property: value; declarations until '}'
+        512 #{
+            i len >= ?{ :break; }:{ 0 :drop; };
+            512 #{ i len >= ?{ :break; }:{ 0 :drop; }; buf i :bget 32 <= ?{ i 1 + -> i; }:{ :break; }; };
+            i len >= ?{ :break; }:{ 0 :drop; };
+            buf i :bget 125 = ?{ i 1 + -> i; :break; }:{ 0 :drop; };
+            // Skip inline comments
+            buf i :bget 47 = i 1 + len < :and ?{
+                buf i 1 + :bget 42 = ?{
+                    i 2 + -> i;
+                    10000 #{ i len >= ?{ :break; }:{ 0 :drop; }; buf i :bget 42 = i 1 + len < :and ?{ buf i 1 + :bget 47 = ?{ i 2 + -> i; :break; }:{ 0 :drop; }; }:{ 0 :drop; }; i 1 + -> i; };
+                    :continue;
+                }:{ 0 :drop; };
+            }:{ 0 :drop; };
+            [p0::i];
+            256 #{ i len >= ?{ :break; }:{ 0 :drop; }; [ch::buf i :bget]; ch 58 = ch 125 = :or ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            [pe::i];
+            256 #{ pe p0 > buf pe 1 - :bget 32 <= :and ?{ pe 1 - -> pe; }:{ :break; }; };
+            [prop::st buf p0 pe p0 - :sp_buf];
+            i len < buf i :bget 58 = :and ?{ i 1 + -> i; }:{ 0 :drop; };
+            256 #{ i len >= ?{ :break; }:{ 0 :drop; }; buf i :bget 32 <= ?{ i 1 + -> i; }:{ :break; }; };
+            [v0::i];
+            512 #{ i len >= ?{ :break; }:{ 0 :drop; }; [ch::buf i :bget]; ch 59 = ch 125 = :or ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            [ve::i];
+            256 #{ ve v0 > buf ve 1 - :bget 32 <= :and ?{ ve 1 - -> ve; }:{ :break; }; };
+            [val::st buf v0 ve v0 - :sp_buf];
+            i len < buf i :bget 59 = :and ?{ i 1 + -> i; }:{ 0 :drop; };
+
+            is_root 0 != ?{
+                st 8 prop val 0 0 :sadd :drop;
+            }:{
+                st prop "background-color" :seqc st prop "background" :seqc :or ?{
+                    [rgb::st val :css_parse_color];
+                    rgb 0x100000000 < ?{ rgb -> bg; fl 1 | -> fl; }:{ 0 :drop; };
+                }:{
+                st prop "color" :seqc ?{
+                    [rgb::st val :css_parse_color];
+                    rgb 0x100000000 < ?{ rgb -> fg; fl 2 | -> fl; }:{ 0 :drop; };
+                }:{
+                st prop "border" :seqc st prop "border-color" :seqc :or ?{
+                    [rgb::st val :css_parse_color];
+                    rgb 0x100000000 < ?{ rgb -> bd; fl 4 | -> fl; }:{ 0 :drop; };
+                }:{
+                st prop "height" :seqc ?{
+                    st val :sp_u64 -> ht;
+                }:{
+                st prop "padding" :seqc ?{
+                    st val :sp_u64 -> pd;
+                }:{
+                st prop "gap" :seqc ?{
+                    fl st val :sp_u64 8 << | -> fl;
+                }:{
+                st prop "flex-direction" :seqc ?{
+                    st val "row" :seqc ?{ fl 8 | -> fl; }:{ 0 :drop; };
+                }:{ 0 :drop; }; }; }; }; }; }; };
+            };
+        };
+
+        is_root 0 = ?{
+            [idx::st 9 sel_sp bg fg bd :sadd];
+            st idx 5 ht :sset;
+            st idx 6 pd :sset;
+            st idx 7 fl :sset;
+        }:{ 0 :drop; };
+    };
+};
+
+:css_build_ast<st:word> -> void {
+    // Standalone CSS -> Judecca visual style preview (Canvas 2D / SDL2 GUI)
+    st st 0 :r64 st 8 :r64 :css_parse_buf;
+    st 184 1 :w64; // needs_stdlib for gui_*
+    [body::0];
+    // Open window (dropped automatically in .jjs WASM target)
+    [oa::st st 30 800 0 0 0 :nnew st 30 600 0 0 0 :nnew :nadd];
+    st body st 17 st 36 st "gui_open" :sp_cstr oa 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    // Clear with body background (or dark default 0x090b12)
+    [bg::0x090b12];
+    [bi::st 9 st "body" :sp_cstr :sfind];
+    bi 0 != st bi 7 :sget 1 & 0 != :and ?{ st bi 2 :sget -> bg; }:{ 0 :drop; };
+    st body st 17 st 36 st "gui_clear" :sp_cstr st 30 bg 1 0 0 :nnew 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    // Draw swatch cards for each parsed CSS rule
+    [sb::st 104 :r64];
+    [scnt::st 112 :r64];
+    [y::24];
+    [drawn::0];
+    [i::1];
+    scnt #{
+        i scnt >= ?{ :break; }:{ 0 :drop; };
+        sb i 64 * :r64 9 = ?{
+            [fl::st i 7 :sget];
+            [rbg::st i 2 :sget];
+            [rfg::st i 3 :sget];
+            [rbd::st i 4 :sget];
+            [rht::st i 5 :sget];
+            rht 0 = ?{ 48 -> rht; }:{ 0 :drop; };
+            rht 90 > ?{ 90 -> rht; }:{ 0 :drop; };
+            fl 4 & 0 != ?{
+                [ba::st 30 24 0 0 0 :nnew];
+                st ba st 30 y 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 752 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 rht 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 rbd 1 0 0 :nnew :nadd -> ba;
+                st body st 17 st 36 st "gui_rect" :sp_cstr ba 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+            }:{ 0 :drop; };
+            fl 1 & 0 != ?{
+                [ra::st 30 26 0 0 0 :nnew];
+                st ra st 30 y 2 + 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 748 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 rht 4 - 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 rbg 1 0 0 :nnew :nadd -> ra;
+                st body st 17 st 36 st "gui_rect" :sp_cstr ra 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+                drawn 1 + -> drawn;
+            }:{ 0 :drop; };
+            fl 2 & 0 != ?{
+                [na::st 30 40 0 0 0 :nnew];
+                st na st 30 y 12 + 0 0 0 :nnew :nadd -> na;
+                st na st 30 drawn 100 * 100 + 0 0 0 :nnew :nadd -> na;
+                st na st 30 rfg 1 0 0 :nnew :nadd -> na;
+                st body st 17 st 36 st "gui_num" :sp_cstr na 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+            }:{ 0 :drop; };
+            y rht + 12 + -> y;
+        }:{ 0 :drop; };
+        i 1 + -> i;
+    };
+
+    st body st 17 st 36 st "gui_present" :sp_cstr 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+    st body st 17 st 36 st "gui_close" :sp_cstr 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+    st body st 15 st 30 drawn 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    [mfn::st 2 st "main" :sp_cstr 0 body 0 :nnew];
+    st 368 0 :w64;
+    st 376 mfn :w64;
+};
+
+// =========================================================================
+// Part 2: TypeScript / JavaScript Lexer, Parser & Canvas 2D Desugaring
+// =========================================================================
+
+:js_lex<st:word> -> void {
+    [sb::st 0 :r64];
+    [slen::st 8 :r64];
+    [i::0];
+    st 24 0 :w64;
+    st 32 0 :w64;
+
+    2000000 #{
+        i slen >= ?{ :break; }:{ 0 :drop; };
+        [c::sb i :bget];
+        c 32 = c 9 = :or c 13 = :or c 10 = :or ?{ i 1 + -> i; :continue; }:{ 0 :drop; };
+        c 47 = i 1 + slen < :and ?{
+            sb i 1 + :bget 47 = ?{
+                i 2 + -> i;
+                200000 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget 10 = ?{ i 1 + -> i; :break; }:{ 0 :drop; }; i 1 + -> i; };
+                :continue;
+            }:{ 0 :drop; };
+            sb i 1 + :bget 42 = ?{
+                i 2 + -> i;
+                200000 #{
+                    i slen >= ?{ :break; }:{ 0 :drop; };
+                    sb i :bget 42 = i 1 + slen < :and ?{ sb i 1 + :bget 47 = ?{ i 2 + -> i; :break; }:{ 0 :drop; }; }:{ 0 :drop; };
+                    i 1 + -> i;
+                };
+                :continue;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+
+        c 34 = c 39 = :or c 96 = :or ?{
+            [q::c];
+            i 1 + -> i;
+            [tbuf::4096 :ffi_buf_alloc];
+            [tl::0];
+            4090 #{
+                i slen >= ?{ :break; }:{ 0 :drop; };
+                [ch::sb i :bget];
+                ch q = ?{ i 1 + -> i; :break; }:{ 0 :drop; };
+                ch 92 = i 1 + slen < :and ?{
+                    [nc::sb i 1 + :bget];
+                    nc 110 = ?{ 10 -> ch; }:{ nc 116 = ?{ 9 -> ch; }:{ nc -> ch; }; };
+                    i 2 + -> i;
+                }:{ i 1 + -> i; };
+                tbuf tl ch :bset;
+                tl 1 + -> tl;
+            };
+            st 3 st tbuf 0 tl :sp_buf :tpush;
+            tbuf :ffi_buf_free :drop;
+            :continue;
+        }:{ 0 :drop; };
+
+        c :is_id0 ?{
+            [st0::i];
+            i 1 + -> i;
+            256 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            st 1 st sb st0 i st0 - :sp_buf :tpush;
+            :continue;
+        }:{ 0 :drop; };
+
+        c 48 >= c 57 <= :and ?{
+            [st0::i];
+            i 1 + -> i;
+            128 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            st 2 st sb st0 i st0 - :sp_buf :tpush;
+            :continue;
+        }:{ 0 :drop; };
+
+        [c1::0]; [c2::0];
+        i 1 + slen < ?{ sb i 1 + :bget -> c1; }:{ 0 :drop; };
+        i 2 + slen < ?{ sb i 2 + :bget -> c2; }:{ 0 :drop; };
+
+        c 61 = c1 61 = :and c2 61 = :and ?{ st 42 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; }; // ===
+        c 33 = c1 61 = :and c2 61 = :and ?{ st 43 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; }; // !==
+        c 62 = c1 62 = :and c2 62 = :and ?{ st 41 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; }; // >>>
+        c 60 = c1 60 = :and c2 61 = :and ?{ st 59 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 62 = :and c2 61 = :and ?{ st 60 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; };
+
+        c 61 = c1 62 = :and ?{ st 22 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; }; // =>
+        c 42 = c1 42 = :and ?{ st 63 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; }; // **
+        c 43 = c1 43 = :and ?{ st 61 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 45 = c1 45 = :and ?{ st 62 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 60 = c1 60 = :and ?{ st 40 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 62 = :and ?{ st 41 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 61 = c1 61 = :and ?{ st 42 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 33 = c1 61 = :and ?{ st 43 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 60 = c1 61 = :and ?{ st 45 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 61 = :and ?{ st 47 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 38 = c1 38 = :and ?{ st 48 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 124 = c1 124 = :and ?{ st 49 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 43 = c1 61 = :and ?{ st 51 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 45 = c1 61 = :and ?{ st 52 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 42 = c1 61 = :and ?{ st 53 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 47 = c1 61 = :and ?{ st 54 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 37 = c1 61 = :and ?{ st 55 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 38 = c1 61 = :and ?{ st 56 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 124 = c1 61 = :and ?{ st 57 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 94 = c1 61 = :and ?{ st 58 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+
+        i 1 + -> i;
+        c 40 = ?{ st 10 0 :tpush; :continue; }:{ 0 :drop; };
+        c 41 = ?{ st 11 0 :tpush; :continue; }:{ 0 :drop; };
+        c 123 = ?{ st 12 0 :tpush; :continue; }:{ 0 :drop; };
+        c 125 = ?{ st 13 0 :tpush; :continue; }:{ 0 :drop; };
+        c 91 = ?{ st 14 0 :tpush; :continue; }:{ 0 :drop; };
+        c 93 = ?{ st 15 0 :tpush; :continue; }:{ 0 :drop; };
+        c 59 = ?{ st 16 0 :tpush; :continue; }:{ 0 :drop; };
+        c 44 = ?{ st 17 0 :tpush; :continue; }:{ 0 :drop; };
+        c 46 = ?{ st 18 0 :tpush; :continue; }:{ 0 :drop; };
+        c 58 = ?{ st 19 0 :tpush; :continue; }:{ 0 :drop; };
+        c 63 = ?{ st 23 0 :tpush; :continue; }:{ 0 :drop; };
+        c 43 = ?{ st 30 0 :tpush; :continue; }:{ 0 :drop; };
+        c 45 = ?{ st 31 0 :tpush; :continue; }:{ 0 :drop; };
+        c 42 = ?{ st 32 0 :tpush; :continue; }:{ 0 :drop; };
+        c 47 = ?{ st 33 0 :tpush; :continue; }:{ 0 :drop; };
+        c 37 = ?{ st 34 0 :tpush; :continue; }:{ 0 :drop; };
+        c 38 = ?{ st 35 0 :tpush; :continue; }:{ 0 :drop; };
+        c 124 = ?{ st 36 0 :tpush; :continue; }:{ 0 :drop; };
+        c 94 = ?{ st 37 0 :tpush; :continue; }:{ 0 :drop; };
+        c 126 = ?{ st 38 0 :tpush; :continue; }:{ 0 :drop; };
+        c 33 = ?{ st 39 0 :tpush; :continue; }:{ 0 :drop; };
+        c 60 = ?{ st 44 0 :tpush; :continue; }:{ 0 :drop; };
+        c 62 = ?{ st 46 0 :tpush; :continue; }:{ 0 :drop; };
+        c 61 = ?{ st 50 0 :tpush; :continue; }:{ 0 :drop; };
+    };
+    st 0 0 :tpush;
+};
+
+:js_skip_type<st:word> -> void {
+    [ang::0]; [par::0]; [brk::0];
+    64 #{
+        [k::st :tpeek];
+        k 0 = ?{ :break; }:{ 0 :drop; };
+        ang 0 = par 0 = :and brk 0 = :and ?{
+            k 17 = k 11 = :or k 12 = :or k 13 = :or k 16 = :or k 50 = :or k 22 = :or ?{ :break; }:{ 0 :drop; };
+        }:{ 0 :drop; };
+        k 44 = ?{ ang 1 + -> ang; }:{ k 46 = ?{ ang 0 > ?{ ang 1 - -> ang; }:{ 0 :drop; }; }:{
+        k 10 = ?{ par 1 + -> par; }:{ k 11 = ?{ par 0 > ?{ par 1 - -> par; }:{ 0 :drop; }; }:{
+        k 14 = ?{ brk 1 + -> brk; }:{ k 15 = ?{ brk 0 > ?{ brk 1 - -> brk; }:{ 0 :drop; }; }:{ 0 :drop; }; }; }; }; }; };
+        st :tbump :drop;
+    };
+};
+
+:js_binop<tk:word> -> word {
+    tk 49 = ?{ 1 8 << 18 | :return; }:{ 0 :drop; };
+    tk 48 = ?{ 2 8 << 17 | :return; }:{ 0 :drop; };
+    tk 36 = ?{ 3 8 << 7 | :return; }:{ 0 :drop; };
+    tk 37 = ?{ 4 8 << 8 | :return; }:{ 0 :drop; };
+    tk 35 = ?{ 5 8 << 6 | :return; }:{ 0 :drop; };
+    tk 42 = ?{ 6 8 << 11 | :return; }:{ 0 :drop; };
+    tk 43 = ?{ 6 8 << 12 | :return; }:{ 0 :drop; };
+    tk 44 = ?{ 7 8 << 13 | :return; }:{ 0 :drop; };
+    tk 45 = ?{ 7 8 << 14 | :return; }:{ 0 :drop; };
+    tk 46 = ?{ 7 8 << 15 | :return; }:{ 0 :drop; };
+    tk 47 = ?{ 7 8 << 16 | :return; }:{ 0 :drop; };
+    tk 40 = ?{ 8 8 << 9 | :return; }:{ 0 :drop; };
+    tk 41 = ?{ 8 8 << 10 | :return; }:{ 0 :drop; };
+    tk 30 = ?{ 9 8 << 1 | :return; }:{ 0 :drop; };
+    tk 31 = ?{ 9 8 << 2 | :return; }:{ 0 :drop; };
+    tk 32 = ?{ 10 8 << 3 | :return; }:{ 0 :drop; };
+    tk 33 = ?{ 10 8 << 4 | :return; }:{ 0 :drop; };
+    tk 34 = ?{ 10 8 << 5 | :return; }:{ 0 :drop; };
+    0;
+};
+
+:js_arr_read<st:word aname:word alen:word idx_e:word> -> word {
+    st idx_e 0 :nget 30 = ?{
+        [iv::st idx_e 1 :nget];
+        st 33 st st aname st "_" :sp_cstr :sp_cat iv :sp_cat_u64 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    [acc::st 30 0 0 0 0 :nnew];
+    [i::alen];
+    alen #{
+        i 1 - -> i;
+        [el::st st aname st "_" :sp_cstr :sp_cat i :sp_cat_u64];
+        [cond::st 34 11 idx_e st 30 i 0 0 0 :nnew 0 :nnew];
+        st 37 cond st 33 el 0 0 0 :nnew acc 0 :nnew -> acc;
+    };
+    acc;
+};
+
+:js_call_args<st:word> -> word {
+    [head::0];
+    st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    64 #{
+        [k::st :tpeek];
+        k 11 = k 0 = :or ?{ :break; }:{ 0 :drop; };
+        [e::st 1 :js_expr];
+        st head e :nadd -> head;
+        st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+    };
+    st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    head;
+};
+
+:js_primary<st:word> -> word {
+    [k::st :tpeek];
+    k 2 = ?{ [sp::st :tval]; st :tbump :drop; st 30 st sp :sp_u64 0 0 0 :nnew :return; }:{ 0 :drop; };
+    k 3 = ?{ [sp::st :tval]; st :tbump :drop; st 32 sp 0 0 0 :nnew :return; }:{ 0 :drop; };
+    k 10 = ?{
+        st :tbump :drop;
+        [e::st 1 :js_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        e :return;
+    }:{ 0 :drop; };
+    k 1 = ?{
+        [raw::st :tval];
+        st :tbump :drop;
+        st raw "true" :seqc ?{ st 31 1 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "false" :seqc ?{ st 31 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "null" :seqc st raw "undefined" :seqc :or ?{ st 30 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "this" :seqc ?{ st 33 st "self" :sp_cstr 0 0 0 :nnew :return; }:{ 0 :drop; };
+
+        st :tpeek 10 = ?{
+            [args::st :js_call_args];
+            st 36 st raw :san_id args 0 0 :nnew :return;
+        }:{ 0 :drop; };
+
+        st 33 st raw :san_id 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    st 30 0 0 0 0 :nnew;
+};
+
+:js_postfix<st:word> -> word {
+    [e::st :js_primary];
+    64 #{
+        [k::st :tpeek];
+        k 18 = ?{
+            st :tbump :drop;
+            [mem::st :tval];
+            st :tbump :drop;
+            st :tpeek 10 = ?{
+                [args::st :js_call_args];
+                // Math.*
+                st e 0 :nget 33 = st st e 1 :nget "Math" :seqc :and ?{
+                    st mem "abs" :seqc ?{ st 208 st 208 :r64 1 | :w64; st 36 st "__jud_abs" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "min" :seqc ?{ st 208 st 208 :r64 2 | :w64; st 36 st "__jud_min" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "max" :seqc ?{ st 208 st 208 :r64 4 | :w64; st 36 st "__jud_max" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "pow" :seqc ?{ st 208 st 208 :r64 8 | :w64; st 36 st "__jud_pow" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "sqrt" :seqc ?{ st 208 st 208 :r64 16 | :w64; st 36 st "__jud_isqrt" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "floor" :seqc st mem "trunc" :seqc :or st mem "round" :seqc :or ?{ args 0 != ?{ args -> e; }:{ 0 :drop; }; :continue; }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                // Canvas 2D: ctx.clearRect / ctx.fillRect / ctx.strokeRect / ctx.fillText
+                st e 0 :nget 33 = st st e 1 :nget "ctx" :seqc :and ?{
+                    st 184 1 :w64;
+                    st mem "clearRect" :seqc ?{
+                        st 36 st "gui_clear" :sp_cstr st 30 0x090b12 1 0 0 :nnew 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                    st mem "fillRect" :seqc st mem "strokeRect" :seqc :or ?{
+                        // Append current fill color (_canvas_color or tracked hex in st[488])
+                        [col::st 488 :r64];
+                        col 0 = ?{ 0x38bdf8 -> col; }:{ 0 :drop; };
+                        st args st 30 col 1 0 0 :nnew :nadd -> args;
+                        st 36 st "gui_rect" :sp_cstr args 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                    st mem "fillText" :seqc ?{
+                        [col::st 488 :r64];
+                        col 0 = ?{ 0xf8fafc -> col; }:{ 0 :drop; };
+                        [a0::args];
+                        [a1::st a0 7 :nget];
+                        [a2::a1 0 != ?{ st a1 7 :nget }:{ 0 }];
+                        [na::a1 0 != ?{ st a1 7 0 :nset; a1 }:{ st 30 0 0 0 0 :nnew }];
+                        st na a2 0 != ?{ st a2 7 0 :nset; a2 }:{ st 30 0 0 0 0 :nnew } :nadd -> na;
+                        st a0 7 0 :nset;
+                        st na a0 :nadd -> na;
+                        st na st 30 col 1 0 0 :nnew :nadd -> na;
+                        st 36 st "gui_num" :sp_cstr na 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                // Class instance method call: box.area() -> Box_area(box_w, box_h)
+                st e 0 :nget 33 = ?{
+                    [vn::st e 1 :nget];
+                    [vi::st 5 vn :sfind];
+                    vi 0 != ?{
+                        [sname::st vi 2 :sget];
+                        [si::st 2 sname :sfind];
+                        [fargs::0];
+                        si 0 != ?{
+                            [fld::st si 3 :sget];
+                            64 #{
+                                fld 0 = ?{ :break; }:{ 0 :drop; };
+                                [fv::st st vn st "_" :sp_cstr :sp_cat st fld 1 :nget :sp_cat];
+                                st fargs st 33 fv 0 0 0 :nnew :nadd -> fargs;
+                                st fld 7 :nget -> fld;
+                            };
+                        }:{ 0 :drop; };
+                        st fargs args :nadd -> fargs;
+                        [mfn::st st sname st "_" :sp_cstr :sp_cat mem :sp_cat];
+                        st 36 mfn fargs 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                st 36 st mem :san_id args 0 0 :nnew -> e;
+                :continue;
+            }:{ 0 :drop; };
+            // Property / Field access
+            st e 0 :nget 33 = ?{
+                [vn::st e 1 :nget];
+                st mem "length" :seqc ?{
+                    [ai::st 6 vn :sfind];
+                    ai 0 != ?{ st 30 st ai 2 :sget 0 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                st 33 st st vn st "_" :sp_cstr :sp_cat mem :sp_cat 0 0 0 :nnew -> e;
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+        k 14 = ?{
+            st :tbump :drop;
+            [idx::st 1 :js_expr];
+            st :tpeek 15 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            st e 0 :nget 33 = ?{
+                [vn::st e 1 :nget];
+                [ai::st 6 vn :sfind];
+                ai 0 != ?{ st vn st ai 2 :sget idx :js_arr_read -> e; }:{ 0 :drop; };
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+        st "as" :tkw ?{ st :tbump :drop; st :js_skip_type; :continue; }:{ 0 :drop; };
+        :break;
+    };
+    e;
+};
+
+:js_unary<st:word> -> word {
+    [k::st :tpeek];
+    k 31 = ?{ st :tbump :drop; st 35 1 st :js_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    k 30 = ?{ st :tbump :drop; st :js_unary :return; }:{ 0 :drop; };
+    k 39 = ?{ st :tbump :drop; st 35 2 st :js_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    k 38 = ?{ st :tbump :drop; st 35 3 st :js_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    [base::st :js_postfix];
+    st :tpeek 63 = ?{
+        st :tbump :drop;
+        st 208 st 208 :r64 8 | :w64;
+        st 36 st "__jud_pow" :sp_cstr st base st :js_unary :nadd 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    base;
+};
+
+:js_expr<st:word min_p:word> -> word {
+    [lhs::st :js_unary];
+    256 #{
+        [info::st :tpeek :js_binop];
+        info 0 = ?{ :break; }:{ 0 :drop; };
+        [prec::info 8 >>];
+        [op::info 255 &];
+        prec min_p < ?{ :break; }:{ 0 :drop; };
+        st :tbump :drop;
+        [rhs::st prec 1 + :js_expr];
+        st 34 op lhs rhs 0 :nnew -> lhs;
+    };
+    min_p 1 = st :tpeek 23 = :and ?{
+        st :tbump :drop;
+        [te::st 1 :js_expr];
+        st :tpeek 19 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [ee::st 1 :js_expr];
+        st 37 lhs te ee 0 :nnew :return;
+    }:{ 0 :drop; };
+    lhs;
+};
+
+// --- JS / TS Statements ---
+
+:js_simple_stmt<st:word consume_semi:word> -> word {
+    // console.log(...)
+    st "console" :tkw st :tpeek1 18 = :and ?{
+        [save::st 32 :r64];
+        st :tbump :drop; st :tbump :drop;
+        st "log" :tkw st "info" :tkw :or st "warn" :tkw :or ?{
+            st :tbump :drop;
+            [args::st :js_call_args];
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            [last::args];
+            64 #{ last 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget -> last; };
+            last 0 = ?{ st 30 0 0 0 0 :nnew -> last; }:{ 0 :drop; };
+            st 16 last 0 0 0 :nnew :return;
+        }:{ st 32 save :w64; };
+    }:{ 0 :drop; };
+
+    // ctx.fillStyle = "#38bdf8"
+    st "ctx" :tkw st :tpeek1 18 = :and ?{
+        [save::st 32 :r64];
+        st :tbump :drop; st :tbump :drop;
+        st "fillStyle" :tkw st "strokeStyle" :tkw :or ?{
+            st :tbump :drop;
+            st :tpeek 50 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            st :tpeek 3 = ?{
+                [rgb::st st :tval :css_parse_color];
+                st :tbump :drop;
+                rgb 0x100000000 < ?{ st 488 rgb :w64; }:{ 0 :drop; };
+            }:{ st 1 :js_expr :drop; };
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            0 :return;
+        }:{ st 32 save :w64; };
+    }:{ 0 :drop; };
+
+    // let / const / var
+    st "let" :tkw st "const" :tkw :or st "var" :tkw :or ?{
+        st :tbump :drop;
+        [vn::st st :tval :san_id];
+        st :tbump :drop;
+        st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+        st :tpeek 50 = ?{
+            st :tbump :drop;
+            // new Class(...)
+            st "new" :tkw ?{
+                st :tbump :drop;
+                [cn::st :tval];
+                st :tbump :drop;
+                [args::st :js_call_args];
+                consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+                [si::st 2 cn :sfind];
+                si 0 != ?{
+                    st 5 vn cn 0 0 :sadd :drop;
+                    [decls::0];
+                    [fld::st si 3 :sget];
+                    [arg::args];
+                    64 #{
+                        fld 0 = ?{ :break; }:{ 0 :drop; };
+                        [ae::arg 0 != ?{ arg }:{ st 30 0 0 0 0 :nnew }];
+                        [sv::st st vn st "_" :sp_cstr :sp_cat st fld 1 :nget :sp_cat];
+                        st decls st 10 sv ae 1 0 :nnew :nadd -> decls;
+                        arg 0 != ?{ st arg 7 :nget -> arg; }:{ 0 :drop; };
+                        st fld 7 :nget -> fld;
+                    };
+                    decls :return;
+                }:{ 0 :drop; };
+                st 10 vn st 30 0 0 0 0 :nnew 1 0 :nnew :return;
+            }:{ 0 :drop; };
+
+            // Array literal [2, 4, 6, 8]
+            st :tpeek 14 = ?{
+                st :tbump :drop;
+                [decls::0];
+                [ac::0];
+                256 #{
+                    st :tpeek 15 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                    [ee::st 1 :js_expr];
+                    [av::st st vn st "_" :sp_cstr :sp_cat ac :sp_cat_u64];
+                    st decls st 10 av ee 1 0 :nnew :nadd -> decls;
+                    ac 1 + -> ac;
+                    st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+                };
+                st :tpeek 15 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+                st 6 vn ac 0 0 :sadd :drop;
+                decls :return;
+            }:{ 0 :drop; };
+
+            [init::st 1 :js_expr];
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            st 10 vn init 1 0 :nnew :return;
+        }:{ 0 :drop; };
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 10 vn st 30 0 0 0 0 :nnew 1 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    [lhs::st 1 :js_expr];
+    [ak::st :tpeek];
+    ak 61 = ak 62 = :or ?{
+        st :tbump :drop;
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        [op::ak 61 = ?{ 1 }:{ 2 }];
+        st 11 st lhs 1 :nget st 34 op lhs st 30 1 0 0 0 :nnew 0 :nnew 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    ak 50 >= ak 60 <= :and ?{
+        st :tbump :drop;
+        [rhs::st 1 :js_expr];
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        [op::0];
+        ak 51 = ?{ 1 -> op; }:{ ak 52 = ?{ 2 -> op; }:{ ak 53 = ?{ 3 -> op; }:{
+        ak 54 = ?{ 4 -> op; }:{ ak 55 = ?{ 5 -> op; }:{ ak 56 = ?{ 6 -> op; }:{
+        ak 57 = ?{ 7 -> op; }:{ ak 58 = ?{ 8 -> op; }:{ ak 59 = ?{ 9 -> op; }:{
+        ak 60 = ?{ 10 -> op; }:{ 0 :drop; }; }; }; }; }; }; }; }; }; };
+        op 0 != ?{ st 34 op lhs rhs 0 :nnew -> rhs; }:{ 0 :drop; };
+        st 11 st lhs 1 :nget rhs 0 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+    st 17 lhs 0 0 0 :nnew;
+};
+
+:js_stmt<st:word> -> word {
+    [k::st :tpeek];
+    k 0 = k 13 = :or ?{ 0 :return; }:{ 0 :drop; };
+    k 16 = ?{ st :tbump :drop; 0 :return; }:{ 0 :drop; };
+    k 12 = ?{ st :js_block :return; }:{ 0 :drop; };
+
+    st "return" :tkw ?{
+        st :tbump :drop;
+        [rv::st 30 0 0 0 0 :nnew];
+        st :tpeek 16 != st :tpeek 13 != :and ?{ st 1 :js_expr -> rv; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 15 rv 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    st "break" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; st 18 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+    st "continue" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; st 19 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+
+    st "if" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 1 :js_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [tb::st :js_stmt];
+        [eb::0];
+        st "else" :tkw ?{ st :tbump :drop; st :js_stmt -> eb; }:{ 0 :drop; };
+        st 12 cond tb eb 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    st "while" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 1 :js_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [body::st :js_stmt];
+        st 13 cond body 65535 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    st "for" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [init::0];
+        st :tpeek 16 != ?{ st 0 :js_simple_stmt -> init; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 31 1 0 0 0 :nnew];
+        st :tpeek 16 != ?{ st 1 :js_expr -> cond; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [post::0];
+        st :tpeek 11 != ?{ st 0 :js_simple_stmt -> post; }:{ 0 :drop; };
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [body::st :js_stmt];
+        post 0 != ?{
+            st body :scan_bc 2 & 0 != ?{
+                [cs::st "_jcnt_" :fresh_var];
+                st body 0 cs :lower_bc_blk -> body;
+                st st 10 cs st 30 0 0 0 0 :nnew 1 0 :nnew body :nadd -> body;
+            }:{ 0 :drop; };
+            st body post :nadd -> body;
+        }:{ 0 :drop; };
+        [wl::st 13 cond body 65535 0 :nnew];
+        init 0 != ?{ st init wl :nadd :return; }:{ wl :return; };
+    }:{ 0 :drop; };
+
+    st 1 :js_simple_stmt;
+};
+
+:js_block<st:word> -> word {
+    st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    [head::0];
+    10000 #{
+        [k::st :tpeek];
+        k 13 = k 0 = :or ?{ :break; }:{ 0 :drop; };
+        [s::st :js_stmt];
+        s 0 != ?{ st head s :nadd -> head; }:{ 0 :drop; };
+    };
+    st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    head;
+};
+
+:js_parse_fn<st:word raw:word cls_sp:word> -> word {
+    [sym_mark::st 112 :r64];
+    [fnm::st raw :san_id];
+    [params::0];
+    cls_sp 0 != ?{
+        st st cls_sp st "_" :sp_cstr :sp_cat raw :sp_cat -> fnm;
+        st 5 st "self" :sp_cstr cls_sp 0 0 :sadd :drop;
+        [si::st 2 cls_sp :sfind];
+        si 0 != ?{
+            [fld::st si 3 :sget];
+            64 #{
+                fld 0 = ?{ :break; }:{ 0 :drop; };
+                [sp_p::st st "self_" :sp_cstr st fld 1 :nget :sp_cat];
+                st params st 3 sp_p 0 0 0 :nnew :nadd -> params;
+                st fld 7 :nget -> fld;
+            };
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+
+    st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    32 #{
+        st :tpeek 11 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+        [pn::st st :tval :san_id];
+        st :tbump :drop;
+        st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+        st :tpeek 50 = ?{ st :tbump :drop; st 1 :js_expr :drop; }:{ 0 :drop; };
+        st params st 3 pn 0 0 0 :nnew :nadd -> params;
+        st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+    };
+    st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+
+    [body::0];
+    st :tpeek 22 = ?{
+        st :tbump :drop;
+        st :tpeek 12 = ?{ st :js_block -> body; }:{
+            [e::st 1 :js_expr];
+            st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            st 15 e 0 0 0 :nnew -> body;
+        };
+    }:{
+        st :js_block -> body;
+    };
+
+    st 112 sym_mark :w64;
+    [last::body];
+    20000 #{ last 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget -> last; };
+    last 0 = ?{ st 15 st 30 0 0 0 0 :nnew 0 0 0 :nnew -> body; }:{
+        st last 0 :nget 15 != ?{ st body st 15 st 30 0 0 0 0 :nnew 0 0 0 :nnew :nadd -> body; }:{ 0 :drop; };
+    };
+    st 2 fnm params body 0 :nnew;
+};
+
+:js_parse_into<st:word> -> void {
+    // Parses JS/TS in src_buf[0..src_len] and appends consts/funcs to st[368]/st[376]
+    st :js_lex;
+    [consts::st 368 :r64];
+    [funcs::st 376 :r64];
+    20000 #{
+        [k::st :tpeek];
+        k 0 = ?{ :break; }:{ 0 :drop; };
+        st "export" :tkw st "default" :tkw :or st "async" :tkw :or st "declare" :tkw :or ?{ st :tbump :drop; :continue; }:{ 0 :drop; };
+        st "import" :tkw st "type" :tkw :or ?{
+            128 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; st :tbump :drop; tk 16 = ?{ :break; }:{ 0 :drop; }; };
+            :continue;
+        }:{ 0 :drop; };
+        st "interface" :tkw ?{
+            st :tbump :drop;
+            32 #{ st :tpeek 12 = st :tpeek 0 = :or ?{ :break; }:{ st :tbump :drop; }; };
+            [d::0];
+            256 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 12 = ?{ d 1 + -> d; }:{ 0 :drop; }; tk 13 = ?{ d 1 - -> d; }:{ 0 :drop; }; st :tbump :drop; d 0 = ?{ :break; }:{ 0 :drop; }; };
+            :continue;
+        }:{ 0 :drop; };
+
+        st "class" :tkw ?{
+            st :tbump :drop;
+            [sn::st :tval];
+            st :tbump :drop;
+            32 #{ st :tpeek 12 = st :tpeek 0 = :or ?{ :break; }:{ st :tbump :drop; }; };
+            st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            [flds::0]; [fc::0];
+            [s_idx::st 2 sn 0 0 0 :sadd];
+            256 #{
+                st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                st "public" :tkw st "private" :tkw :or st "protected" :tkw :or st "readonly" :tkw :or ?{ st :tbump :drop; :continue; }:{ 0 :drop; };
+                st "constructor" :tkw ?{
+                    st :tbump :drop;
+                    [pd::0];
+                    64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 10 = ?{ pd 1 + -> pd; }:{ 0 :drop; }; tk 11 = ?{ pd 1 - -> pd; }:{ 0 :drop; }; st :tbump :drop; pd 0 = ?{ :break; }:{ 0 :drop; }; };
+                    [bd::0];
+                    256 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 12 = ?{ bd 1 + -> bd; }:{ 0 :drop; }; tk 13 = ?{ bd 1 - -> bd; }:{ 0 :drop; }; st :tbump :drop; bd 0 = ?{ :break; }:{ 0 :drop; }; };
+                    :continue;
+                }:{ 0 :drop; };
+                st :tpeek 1 = ?{
+                    [mnm::st :tval];
+                    st :tbump :drop;
+                    st :tpeek 10 = ?{
+                        st s_idx 2 fc :sset;
+                        st s_idx 3 flds :sset;
+                        [mf::st mnm sn :js_parse_fn];
+                        st funcs mf :nadd -> funcs;
+                    }:{
+                        st flds st 3 mnm 0 0 0 :nnew :nadd -> flds;
+                        fc 1 + -> fc;
+                        st s_idx 2 fc :sset;
+                        st s_idx 3 flds :sset;
+                        st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+                        st :tpeek 50 = ?{ st :tbump :drop; st 1 :js_expr :drop; }:{ 0 :drop; };
+                        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                    };
+                }:{ st :tbump :drop; };
+            };
+            st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        st "function" :tkw ?{
+            st :tbump :drop;
+            [fnm::st :tval];
+            st :tbump :drop;
+            [f::st fnm 0 :js_parse_fn];
+            st funcs f :nadd -> funcs;
+            :continue;
+        }:{ 0 :drop; };
+
+        // Top-level const/let: arrow fn OR constant
+        st "const" :tkw st "let" :tkw :or st "var" :tkw :or ?{
+            st :tbump :drop;
+            [nm::st :tval];
+            st :tbump :drop;
+            st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+            st :tpeek 50 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            // Arrow function: const doubleVal = (x: number): number => x * 2;
+            st :tpeek 10 = ?{
+                [save::st 32 :r64];
+                [pd::0];
+                64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 10 = ?{ pd 1 + -> pd; }:{ 0 :drop; }; tk 11 = ?{ pd 1 - -> pd; }:{ 0 :drop; }; st :tbump :drop; pd 0 = ?{ :break; }:{ 0 :drop; }; };
+                st :tpeek 19 = ?{ st :tbump :drop; st :js_skip_type; }:{ 0 :drop; };
+                [is_arr::st :tpeek 22 =];
+                st 32 save :w64;
+                is_arr 0 != ?{
+                    [af::st nm 0 :js_parse_fn];
+                    st funcs af :nadd -> funcs;
+                    :continue;
+                }:{ 0 :drop; };
+            }:{ 0 :drop; };
+            [ce::st 1 :js_expr];
+            st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            [cv::0];
+            st ce 0 :nget 30 = ?{ st ce 1 :nget -> cv; }:{ 0 :drop; };
+            [cn::st nm :san_id];
+            st 1 cn cv cv 65536 >= 0 :sadd :drop;
+            st consts st 1 cn cv 0 0 :nnew :nadd -> consts;
+            :continue;
+        }:{ 0 :drop; };
+
+        st :tbump :drop;
+    };
+    st 368 consts :w64;
+    st 376 funcs :w64;
+};
+
+// =========================================================================
+// Part 3: HTML DOM + External CSS + Inline Script + 3 Modes (canvas/gui/http)
+// =========================================================================
+
+:html_load_css<st:word href_sp:word> -> void {
+    // Load external CSS file (explicit --css or relative to in_path)
+    [cpath::href_sp];
+    [in_p::st 216 :r64];
+    in_p 0 != ?{
+        // Extract dirname(in_p)
+        [sb::st 88 :r64];
+        [off::in_p 32 >>];
+        [len::in_p 0xffffffff &];
+        [slash::0];
+        [i::0];
+        len #{ sb off i + :bget 47 = ?{ i 1 + -> slash; }:{ 0 :drop; }; i 1 + -> i; };
+        slash 0 > ?{
+            [dir::st sb off slash :sp_buf];
+            st dir href_sp :sp_cat -> cpath;
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    [cb::st 168 :r64];
+    [n::st cpath cb 524000 :io_read_file];
+    n 0xffffffffffffffff != n 0 > :and ?{
+        st cb n :css_parse_buf;
+    }:{ 0 :drop; };
+};
+
+:html_parse_attr<st:word buf:word s:word e:word name_cstr:word> -> word {
+    // Finds name="value" inside buf[s..e], returns value sp or 0
+    [nlen::st 336 :r64 name_cstr :ffi_call1];
+    [i::s];
+    4096 #{
+        i nlen + 2 + e > ?{ :break; }:{ 0 :drop; };
+        [p::buf :ffi_buf_ptr i +];
+        [rc::st 352 :r64 p name_cstr nlen :ffi_call3 0xffffffff &];
+        rc 0 = buf i nlen + :bget 61 = :and ?{
+            [j::i nlen + 1 +];
+            [q::buf j :bget];
+            q 34 = q 39 = :or ?{
+                j 1 + -> j;
+                [v0::j];
+                512 #{ j e >= ?{ :break; }:{ 0 :drop; }; buf j :bget q = ?{ :break; }:{ 0 :drop; }; j 1 + -> j; };
+                st buf v0 j v0 - :sp_buf :return;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+        i 1 + -> i;
+    };
+    0;
+};
+
+:html_first_num<buf:word s:word e:word> -> word {
+    // Extracts first decimal integer in text slice buf[s..e], or 0xffffffffffffffff if none
+    [i::s];
+    4096 #{
+        i e >= ?{ :break; }:{ 0 :drop; };
+        [c::buf i :bget];
+        c 48 >= c 57 <= :and ?{
+            [v::0];
+            32 #{
+                i e >= ?{ :break; }:{ 0 :drop; };
+                [d::buf i :bget];
+                d 48 < d 57 > :or ?{ :break; }:{ 0 :drop; };
+                v 10 * d 48 - + -> v;
+                i 1 + -> i;
+            };
+            v :return;
+        }:{ 0 :drop; };
+        i 1 + -> i;
+    };
+    0xffffffffffffffff;
+};
+
+:html_parse<st:word> -> void {
+    // Load explicit --css if given
+    [ecss::st 160 :r64];
+    ecss 0 != ?{
+        [cb::st 168 :r64];
+        [n::st ecss cb 524000 :io_read_file];
+        n 0xffffffffffffffff != n 0 > :and ?{ st cb n :css_parse_buf; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+
+    [hbuf::st 0 :r64];
+    [hlen::st 8 :r64];
+    [mode::st 136 :r64]; // 0=canvas, 1=gui, 2=http
+    st 184 1 :w64;       // needs_stdlib
+
+    // Mode 2: Native Judecca HTTP/1.1 Server
+    mode 2 = ?{
+        [port::st 144 :r64];
+        // Judecca v1.3.2 .jds surface normalizer caps string literals at 62 bytes.
+        // Extract <title> (if present) into a compact <h1>...</h1> HTTP response <= 58 bytes.
+        [tbuf::256 :ffi_buf_alloc];
+        [tl::0];
+        [ts0::0]; [ts1::0];
+        [i::0];
+        20000 #{
+            i 8 + hlen > ?{ :break; }:{ 0 :drop; };
+            hbuf i :bget 60 = hbuf i 1 + :bget 116 = :and hbuf i 2 + :bget 105 = :and
+            hbuf i 3 + :bget 116 = :and hbuf i 4 + :bget 108 = :and hbuf i 5 + :bget 101 = :and
+            hbuf i 6 + :bget 62 = :and ?{
+                i 7 + -> ts0;
+                ts0 -> ts1;
+                256 #{
+                    ts1 hlen >= ?{ :break; }:{ 0 :drop; };
+                    hbuf ts1 :bget 60 = ?{ :break; }:{ 0 :drop; };
+                    ts1 1 + -> ts1;
+                };
+                :break;
+            }:{ 0 :drop; };
+            i 1 + -> i;
+        };
+        ts1 ts0 > ?{
+            tbuf 0 60 :bset; tbuf 1 104 :bset; tbuf 2 49 :bset; tbuf 3 62 :bset; // <h1>
+            4 -> tl;
+            [k::ts0];
+            48 #{
+                k ts1 >= ?{ :break; }:{ 0 :drop; };
+                [ch::hbuf k :bget];
+                ch 34 = ?{ 39 -> ch; }:{ 0 :drop; };
+                ch 32 < ?{ 32 -> ch; }:{ 0 :drop; };
+                tbuf tl ch :bset;
+                tl 1 + -> tl;
+                k 1 + -> k;
+            };
+            tbuf tl 60 :bset; tbuf tl 1 + 47 :bset; tbuf tl 2 + 104 :bset; tbuf tl 3 + 49 :bset; tbuf tl 4 + 62 :bset; // </h1>
+            tl 5 + -> tl;
+        }:{
+            [k::0];
+            [lim::hlen 56 < ?{ hlen }:{ 56 }];
+            lim #{
+                [ch::hbuf k :bget];
+                ch 34 = ?{ 39 -> ch; }:{ 0 :drop; };
+                ch 32 < ?{ 32 -> ch; }:{ 0 :drop; };
+                tbuf tl ch :bset;
+                tl 1 + -> tl;
+                k 1 + -> k;
+            };
+        };
+        [hsp::st tbuf 0 tl :sp_buf];
+        tbuf :ffi_buf_free :drop;
+
+        [body::0];
+        [ls::st 10 st "srv" :sp_cstr st 36 st "http_listen" :sp_cstr st 30 port 0 0 0 :nnew 0 0 :nnew 1 0 :nnew];
+        st body ls :nadd -> body;
+        [ra::st 33 st "srv" :sp_cstr 0 0 0 :nnew];
+        st ra st 30 200 0 0 0 :nnew :nadd -> ra;
+        st ra st 32 hsp 0 0 0 :nnew :nadd -> ra;
+        st body st 17 st 36 st "http_accept_reply" :sp_cstr ra 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+        st body st 17 st 36 st "http_close" :sp_cstr st 33 st "srv" :sp_cstr 0 0 0 :nnew 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+        st body st 15 st 30 200 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+        st 368 0 :w64;
+        st 376 st 2 st "main" :sp_cstr 0 body 0 :nnew :w64;
+        :return;
+    }:{ 0 :drop; };
+
+    // Copy HTML into a private buffer so inline <script> can safely reuse src_buf!
+    [html_b::hlen 32 + :ffi_buf_alloc];
+    st 344 :r64 html_b :ffi_buf_ptr hbuf :ffi_buf_ptr hlen :ffi_call3 :drop;
+
+    // Pass 1: find <link rel="stylesheet">, <style>, and <script>
+    [i::0];
+    20000 #{
+        i hlen >= ?{ :break; }:{ 0 :drop; };
+        html_b i :bget 60 != ?{ i 1 + -> i; :continue; }:{ 0 :drop; };
+        [ts::i 1 +];
+        [te::ts];
+        4096 #{ te hlen >= ?{ :break; }:{ 0 :drop; }; html_b te :bget 62 = ?{ :break; }:{ 0 :drop; }; te 1 + -> te; };
+        [ns::ts];
+        [ne::ns];
+        64 #{ ne te >= ?{ :break; }:{ 0 :drop; }; html_b ne :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; ne 1 + -> ne; };
+        [tag::st html_b ns ne ns - :sp_buf];
+        te 1 + -> i;
+
+        st tag "link" :seqc ?{
+            [href::st html_b ts te "href" :html_parse_attr];
+            href 0 != ?{ st href :html_load_css; }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        st tag "style" :seqc ?{
+            [cs::i];
+            100000 #{
+                i 7 + hlen > ?{ :break; }:{ 0 :drop; };
+                html_b i :bget 60 = html_b i 1 + :bget 47 = :and html_b i 2 + :bget 115 = :and html_b i 3 + :bget 116 = :and ?{ :break; }:{ 0 :drop; };
+                i 1 + -> i;
+            };
+            st html_b cs i cs - :sp_buf :drop;
+            [cb::st 168 :r64];
+            [clen::i cs -];
+            clen 524000 < clen 0 > :and ?{
+                st 344 :r64 cb :ffi_buf_ptr html_b :ffi_buf_ptr cs + clen :ffi_call3 :drop;
+                st cb clen :css_parse_buf;
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        st tag "script" :seqc ?{
+            [ss::i];
+            100000 #{
+                i 8 + hlen > ?{ :break; }:{ 0 :drop; };
+                html_b i :bget 60 = html_b i 1 + :bget 47 = :and html_b i 2 + :bget 115 = :and html_b i 3 + :bget 99 = :and ?{ :break; }:{ 0 :drop; };
+                i 1 + -> i;
+            };
+            [slen::i ss -];
+            slen 0 > ?{
+                st 344 :r64 st 0 :r64 :ffi_buf_ptr html_b :ffi_buf_ptr ss + slen :ffi_call3 :drop;
+                st 8 slen :w64;
+                st :js_parse_into;
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+    };
+
+    // Pass 2: DOM layout + render commands
+    [body::0];
+    [oa::st st 30 800 0 0 0 :nnew st 30 600 0 0 0 :nnew :nadd];
+    st body st 17 st 36 st "gui_open" :sp_cstr oa 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    [bg::0x090b12];
+    [fg::0xf8fafc];
+    [bi::st 9 st "body" :sp_cstr :sfind];
+    bi 0 != ?{
+        st bi 7 :sget 1 & 0 != ?{ st bi 2 :sget -> bg; }:{ 0 :drop; };
+        st bi 7 :sget 2 & 0 != ?{ st bi 3 :sget -> fg; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    st body st 17 st 36 st "gui_clear" :sp_cstr st 30 bg 1 0 0 :nnew 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    [x::24]; [y::24]; [w::752]; [in_row::0]; [row_depth::0]; [row_col::0]; [row_y::24]; [drawn::0];
+    0 -> i;
+    20000 #{
+        i hlen >= ?{ :break; }:{ 0 :drop; };
+        html_b i :bget 60 != ?{ i 1 + -> i; :continue; }:{ 0 :drop; };
+        [ts::i 1 +];
+        [te::ts];
+        4096 #{ te hlen >= ?{ :break; }:{ 0 :drop; }; html_b te :bget 62 = ?{ :break; }:{ 0 :drop; }; te 1 + -> te; };
+        [is_close::html_b ts :bget 47 =];
+        is_close ?{ ts 1 + -> ts; }:{ 0 :drop; };
+        [ns::ts];
+        [ne::ns];
+        64 #{ ne te >= ?{ :break; }:{ 0 :drop; }; html_b ne :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; ne 1 + -> ne; };
+        [tag::st html_b ns ne ns - :sp_buf];
+        te 1 + -> i;
+
+        is_close ?{
+            st tag "div" :seqc in_row 0 != :and ?{
+                row_depth 0 > ?{ row_depth 1 - -> row_depth; }:{ 0 :drop; };
+                row_depth 0 = ?{
+                    0 -> in_row;
+                    24 -> x;
+                    752 -> w;
+                    row_y 196 + -> y;
+                }:{ 0 :drop; };
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        // Track nested <div> inside flex row (excluding the row itself handled below)
+        st tag "div" :seqc in_row 0 != :and ?{
+            row_depth 1 + -> row_depth;
+        }:{ 0 :drop; };
+
+        // Skip head / script / style / meta / link
+        st tag "script" :seqc st tag "style" :seqc :or ?{
+            100000 #{
+                i 4 + hlen > ?{ :break; }:{ 0 :drop; };
+                html_b i :bget 60 = html_b i 1 + :bget 47 = :and ?{ :break; }:{ 0 :drop; };
+                i 1 + -> i;
+            };
+            :continue;
+        }:{ 0 :drop; };
+
+        // Look up class style rule
+        [cls::st html_b ts te "class" :html_parse_attr];
+        [ri::0];
+        cls 0 != ?{
+            st 9 st st "." :sp_cstr cls :sp_cat :sfind -> ri;
+        }:{ 0 :drop; };
+
+        // Flex row container?
+        ri 0 != st ri 7 :sget 8 & 0 != :and ?{
+            1 -> in_row;
+            1 -> row_depth;
+            0 -> row_col;
+            y -> row_y;
+            :continue;
+        }:{ 0 :drop; };
+
+        // Styled box element (header, div with class)
+        ri 0 != ?{
+            [fl::st ri 7 :sget];
+            [rbg::st ri 2 :sget];
+            [rfg::st ri 3 :sget];
+            [rbd::st ri 4 :sget];
+            [rht::st ri 5 :sget];
+            rht 0 = ?{ 48 -> rht; }:{ 0 :drop; };
+            [bx::x]; [by::y]; [bw::w];
+            in_row 0 != st cls "card" :seqc :and ?{
+                24 row_col 384 * + -> bx;
+                row_y -> by;
+                368 -> bw;
+                bx 16 + -> x;
+                by 16 + -> y;
+                336 -> w;
+                row_col 1 + -> row_col;
+            }:{ 0 :drop; };
+            fl 4 & 0 != ?{
+                [ba::st 30 bx 0 0 0 :nnew];
+                st ba st 30 by 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 bw 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 rht 0 0 0 :nnew :nadd -> ba;
+                st ba st 30 rbd 1 0 0 :nnew :nadd -> ba;
+                st body st 17 st 36 st "gui_rect" :sp_cstr ba 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+            }:{ 0 :drop; };
+            fl 1 & 0 != ?{
+                [ra::st 30 bx 2 + 0 0 0 :nnew];
+                st ra st 30 by 2 + 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 bw 4 - 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 rht 4 - 0 0 0 :nnew :nadd -> ra;
+                st ra st 30 rbg 1 0 0 :nnew :nadd -> ra;
+                st body st 17 st 36 st "gui_rect" :sp_cstr ra 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+                drawn 1 + -> drawn;
+            }:{ 0 :drop; };
+            // Check inner text for a numeric metric
+            [tx0::i];
+            [tx1::i];
+            256 #{ tx1 hlen >= ?{ :break; }:{ 0 :drop; }; html_b tx1 :bget 60 = ?{ :break; }:{ 0 :drop; }; tx1 1 + -> tx1; };
+            [num::html_b tx0 tx1 :html_first_num];
+            num 0xffffffffffffffff != ?{
+                [tc::fl 2 & 0 != ?{ rfg }:{ fg }];
+                [na::st 30 bx 16 + 0 0 0 :nnew];
+                st na st 30 by 14 + 0 0 0 :nnew :nadd -> na;
+                st na st 30 num 0 0 0 :nnew :nadd -> na;
+                st na st 30 tc 1 0 0 :nnew :nadd -> na;
+                st body st 17 st 36 st "gui_num" :sp_cstr na 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+            }:{ 0 :drop; };
+            in_row 0 = st cls "card" :seqc 0 = :or ?{
+                by rht + 12 + -> y;
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        // Text elements with numbers (h1, p, span)
+        st tag "h1" :seqc st tag "p" :seqc :or st tag "span" :seqc :or ?{
+            [tx0::i];
+            [tx1::i];
+            256 #{ tx1 hlen >= ?{ :break; }:{ 0 :drop; }; html_b tx1 :bget 60 = ?{ :break; }:{ 0 :drop; }; tx1 1 + -> tx1; };
+            [num::html_b tx0 tx1 :html_first_num];
+            num 0xffffffffffffffff != ?{
+                [na::st 30 x 12 + 0 0 0 :nnew];
+                st na st 30 y 0 0 0 :nnew :nadd -> na;
+                st na st 30 num 0 0 0 :nnew :nadd -> na;
+                st na st 30 fg 1 0 0 :nnew :nadd -> na;
+                st body st 17 st 36 st "gui_num" :sp_cstr na 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+                y 24 + -> y;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+    };
+
+    html_b :ffi_buf_free :drop;
+    st body st 17 st 36 st "gui_present" :sp_cstr 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+    st body st 17 st 36 st "gui_close" :sp_cstr 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+    st body st 15 st 30 drawn 0 0 0 :nnew 0 0 0 :nnew :nadd -> body;
+
+    [mfn::st 2 st "main" :sp_cstr 0 body 0 :nnew];
+    st 376 st st 376 :r64 mfn :nadd :inject_helpers :w64;
+};
+
+// =========================================================================
+// Part 4: Auto-Detection & Top-Level Web Dispatch
+// =========================================================================
+
+:web_detect_lang<st:word> -> word {
+    // 8=ts, 9=js, 10=html, 11=css
+    [lid::st 64 :r64];
+    lid 8 >= lid 11 <= :and ?{ lid :return; }:{ 0 :drop; };
+    [inp::st 216 :r64];
+    inp 0 != ?{
+        [sb::st 88 :r64];
+        [off::inp 32 >>];
+        [len::inp 0xffffffff &];
+        [dot::len];
+        [i::0];
+        len #{ sb off i + :bget 46 = ?{ i -> dot; }:{ 0 :drop; }; i 1 + -> i; };
+        dot len < ?{
+            [ext::st sb off dot + len dot - :sp_buf];
+            st ext ".html" :seqc st ext ".htm" :seqc :or ?{ 10 :return; }:{ 0 :drop; };
+            st ext ".css" :seqc ?{ 11 :return; }:{ 0 :drop; };
+            st ext ".ts" :seqc st ext ".tsx" :seqc :or ?{ 8 :return; }:{ 0 :drop; };
+            st ext ".js" :seqc st ext ".jsx" :seqc :or st ext ".mjs" :seqc :or st ext ".cjs" :seqc :or ?{ 9 :return; }:{ 0 :drop; };
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    // Sniff source buffer
+    [buf::st 0 :r64];
+    [slen::st 8 :r64];
+    [i::0];
+    256 #{ i slen >= ?{ :break; }:{ 0 :drop; }; buf i :bget 32 <= ?{ i 1 + -> i; }:{ :break; }; };
+    i slen < buf i :bget 60 = :and ?{ 10 :return; }:{ 0 :drop; };
+    i 4 + slen < buf i :bget 58 = :and buf i 1 + :bget 114 = :and ?{ 11 :return; }:{ 0 :drop; };
+    9;
+};
+
+:web_parse<st:word> -> void {
+    [lid::st :web_detect_lang];
+    st 64 lid :w64;
+    // Default target for CSS and HTML(canvas) is .jjs unless --to was explicitly passed
+    st 384 :r64 0 = lid 11 = lid 10 = st 136 :r64 0 = :and :or :and ?{
+        st 56 5 :w64;
+    }:{ 0 :drop; };
+    lid 10 = ?{
+        st :html_parse;
+        :return;
+    }:{ 0 :drop; };
+    lid 11 = ?{
+        st :css_build_ast;
+        :return;
+    }:{ 0 :drop; };
+    st :js_parse_into;
+    st 376 st st 376 :r64 :inject_helpers :w64;
+};
